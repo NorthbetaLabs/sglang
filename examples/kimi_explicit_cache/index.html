@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kimi explicit-cache · 显式缓存演示</title>
+<style>
+:root { color-scheme: dark; font: 16px/1.55 "Inter", system-ui, sans-serif; background: #141719; color: #e9ede9; }
+body { max-width: 920px; margin: 48px auto; padding: 0 20px; }
+h1 { letter-spacing: -.04em; margin: 0 0 18px; font-size: clamp(32px, 6vw, 48px); }
+h2 { font-size: 19px; margin: 0 0 14px; }
+main { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+section { background: #202528; border: 1px solid #363f42; border-radius: 14px; padding: 21px; min-width: 0; }
+label { display: block; margin: 8px 0; color: #c4cece; }
+select, button { font: inherit; color: inherit; padding: 7px 10px; border-radius: 7px; border: 1px solid #56706a; background: #182021; }
+select { width: 100%; }
+button { cursor: pointer; margin: 8px 6px 0 0; }
+button[type=submit] { color: #10231a; background: #a3e5bf; border-color: #a3e5bf; font-weight: 650; }
+button:disabled { opacity: .55; cursor: wait; }
+details { margin: 12px 0; font-size: .91rem; color: #c4cece; }
+#answer { font-size: 1.35rem; min-height: 2em; }
+#status { color: #a3e5bf; min-height: 1.6em; }
+dl { margin: 12px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font-variant-numeric: tabular-nums; }
+dd { margin: 0; }
+#history { padding-left: 22px; color: #c4cece; }
+@media (max-width: 650px) { main { grid-template-columns: 1fr; } body { margin-top: 26px; } }
+</style>
+<h1>Kimi explicit-cache · 显式缓存演示</h1>
+<main>
+<section>
+<h2>提问</h2>
+<form id="form">
+<label>文档 <select id="document"><option value="original">原始文档</option><option value="edited">尾部补充文档</option></select></label>
+<details><summary>查看文档摘要</summary><p id="excerpt"></p></details>
+<label>问题 <select id="question"></select></label>
+<label>缓存有效期 <select id="ttl"><option value="">默认（5m）</option><option>5m</option><option value="1h">1h</option></select></label>
+<button type="submit">发送</button>
+<button type="button" id="reset">重置缓存</button>
+</form>
+</section>
+<section>
+<h2>回答与缓存</h2>
+<div id="status" role="status"></div>
+<div id="answer"></div>
+<dl>
+<dt>复用已有缓存</dt><dd id="reuse">—</dd>
+<dt>GPU / CPU</dt><dd id="sources">—</dd>
+<dt>预热耗时</dt><dd id="warm">—</dd>
+<dt>总耗时</dt><dd id="total">—</dd>
+<dt>5m 剩余</dt><dd id="short">—</dd>
+<dt>1h 剩余</dt><dd id="long">—</dd>
+</dl>
+<ol id="history"></ol>
+</section>
+</main>
+<script type="application/json" id="presets">__DEMO_PRESETS__</script>
+<script>
+const get = id => document.getElementById(id);
+const put = (id, value) => { get(id).textContent = value; };
+const elapsed = n => n == null ? "—" : (n / 1000).toFixed(2) + " 秒";
+const counts = n => n.toLocaleString("zh-CN");
+let documents = {};
+let revision = 0;
+let refreshing = false;
+function tick() {
+  let expired = false;
+  for (const [ttl, id] of [["5m", "short"], ["1h", "long"]]) {
+    const state = documents[get("document").value]?.[ttl];
+    const seconds = Math.max(0, Math.ceil(((state?.deadline || 0) - performance.now()) / 1000));
+    put(id, state == null ? "未开启" : seconds ?
+      counts(state.eligible_tokens) + " token · " + Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒" :
+      "未生效");
+    expired ||= !seconds && state?.eligible_tokens > 0;
+  }
+  if (expired && !refreshing && !get("document").disabled) {
+    const requestRevision = revision;
+    refreshing = true;
+    fetch("/cache-status").then(response => response.json()).then(data => {
+      if (revision === requestRevision) countdown(data.documents);
+    }).catch(() => {}).finally(() => { refreshing = false; });
+  }
+}
+function countdown(snapshot) {
+  revision++;
+  const now = performance.now();
+  documents = Object.fromEntries(Object.entries(snapshot).map(([doc, tiers]) =>
+    [doc, Object.fromEntries(Object.entries(tiers).map(([ttl, state]) =>
+      [ttl, {...state, deadline: now + state.remaining * 1000}]))]));
+  tick();
+}
+get("document").onchange = tick;
+async function api(path, value) {
+  const response = await fetch(path, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(value)
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    if (data.documents) countdown(data.documents);
+    throw new Error(data.error);
+  }
+  return data;
+}
+function busy(value) {
+  document.querySelectorAll("button, select").forEach(button => { button.disabled = value; });
+}
+function clearAnswer() {
+  put("answer", "");
+  for (const id of ["reuse", "sources", "warm", "total"]) put(id, "—");
+}
+get("form").onsubmit = async event => {
+  event.preventDefault();
+  busy(true);
+  clearAnswer();
+  put("status", "正在请求模型…");
+  try {
+    const request = {document: get("document").value, question: Number(get("question").value)};
+    if (get("ttl").value) request.ttl = get("ttl").value;
+    const data = await api("/ask", request);
+    const read = data.prewarm || data.generation;
+    const sources = read.sources;
+    const label = data.reused_tokens === 0 ? "首次计算或重算" :
+      data.reused_tokens === data.prefix_tokens ? "完整前缀复用" : "部分前缀复用";
+    put("status", label);
+    put("answer", data.answer);
+    put("reuse", counts(data.reused_tokens) + " / " + counts(data.prefix_tokens) + " token");
+    put("sources", data.reused_tokens === 0 ? "无已有缓存命中" :
+      Number.isInteger(sources?.device) && Number.isInteger(sources?.host) ?
+      counts(sources.device) + " / " + counts(sources.host) + " token（引擎读数）" : "未知");
+    put("warm", elapsed(data.prewarm?.ms));
+    put("total", elapsed(data.total_ms));
+    countdown(data.documents);
+    const row = document.createElement("li");
+    row.textContent = data.ttl + " · " + label + " · " + elapsed(data.total_ms);
+    get("history").prepend(row);
+    if (get("history").children.length > 5) get("history").lastElementChild.remove();
+  } catch (error) { put("status", error.message); }
+  finally { busy(false); }
+};
+get("reset").onclick = async () => {
+  busy(true);
+  try {
+    countdown((await api("/reset", {})).documents);
+    clearAnswer();
+    get("history").replaceChildren();
+    put("status", "缓存已重置");
+  } catch (error) { put("status", error.message); }
+  finally { busy(false); }
+};
+for (let i = 0; i < 10; i++) get("question").add(new Option("第 " + (i + 1) + " 项的完整校验答案是什么？", i));
+const presets = JSON.parse(get("presets").textContent);
+for (const option of get("document").options) {
+  option.text += " · " + counts(presets.lengths[option.value]) + " token";
+}
+put("excerpt", presets.excerpt.join(" "));
+if (!presets.documents.original["1h"]) get("ttl").querySelector('option[value="1h"]').remove();
+countdown(presets.documents);
+setInterval(tick, 1000);
+</script>
+</html>

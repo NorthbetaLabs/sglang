@@ -919,6 +919,7 @@ async def server_info(request: Request):
             {
                 **build_server_info(server_args, _global_state.scheduler_info),
                 "startup_time": _global_state.tokenizer_manager.startup_time,
+                "explicit_cache_read_limit": True,
                 "internal_states": internal_states,
                 "version": __version__,
                 "frontend": "python",

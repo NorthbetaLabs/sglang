@@ -143,6 +143,16 @@ def _req_radix_key(
     # bounded replay); cap the match so the window is re-prefilled.
     reprefill_tail = tree_cache.window_reprefill_tail_tokens(req)
     key_limit = max(0, len(token_ids) - reprefill_tail) if reprefill_tail else None
+    custom_params = getattr(
+        getattr(req, "sampling_params", None), "custom_params", None
+    )
+    if isinstance(custom_params, dict) and "explicit_cache_read_limit" in custom_params:
+        read_limit = custom_params["explicit_cache_read_limit"]
+        if type(read_limit) is not int or read_limit < 0:
+            read_limit = 0
+        # A chunked request may continue from KV it computed and inserted itself.
+        read_limit = max(read_limit, req.kv.cache_inserted_len)
+        key_limit = read_limit if key_limit is None else min(key_limit, read_limit)
     if max_prefix_len is not None:
         key_limit = (
             max_prefix_len if key_limit is None else min(key_limit, max_prefix_len)
