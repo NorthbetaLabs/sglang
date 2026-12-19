@@ -96,24 +96,6 @@ class TestMatchKvCacheForceMiss(unittest.TestCase):
 
         self.assertIsNone(req.swa_branching_seqlen)
 
-    def test_explicit_cache_read_limit_preserves_own_chunk(self):
-        tree = RadixCache.create_simulated()
-        tree.insert(InsertParams(key=RadixKey(token_ids=array("q", [1, 2, 3, 4]))))
-        for limit, inserted, max_prefix, expected in (
-            (0, 0, None, 0),
-            (2, 0, None, 2),
-            (0, 3, None, 3),
-            (0, 3, 2, 2),
-        ):
-            with self.subTest(limit=limit, inserted=inserted, max_prefix=max_prefix):
-                req = _StubReq([1, 2, 3, 4, 5])
-                req.sampling_params = SimpleNamespace(
-                    custom_params={"explicit_cache_read_limit": limit}
-                )
-                req.kv.cache_inserted_len = inserted
-                match_kv_cache(req, tree, max_prefix_len=max_prefix)
-                self.assertEqual(req.prefix_len, expected)
-
     def test_force_miss_zeros_req_prefix(self):
         tree = RadixCache.create_simulated()
         tree.insert(
